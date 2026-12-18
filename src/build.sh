@@ -152,10 +152,16 @@ switch_apt_to_archive() {
 
     case "$DISTRIB" in
         debian)
+            # Debian: chuyển THẲNG cho buster/bullseye, không chờ apt báo lỗi.
+            # bullseye vẫn 200 cho Release nhưng file .deb cụ thể 404 (đo
+            # 2026-12-18); trigger theo `apt-get update` bỏ sót nó, chỉ lộ ở
+            # bước install (run 50275577359).
+            case "$CODENAME" in
+                buster|bullseye) ;;
+                *) return 0 ;;
+            esac
             suite="$(case "$CODENAME" in buster) echo "$CODENAME/updates" ;; *) echo "$CODENAME-security" ;; esac)"
-            out=$(run_as_sudo apt-get update 2>&1 || true)
-            grep -qiE 'does not have a Release file|Failed to fetch .*404|is not valid yet|no longer has a Release' <<<"$out" || return 0
-            echo "::warning::$CODENAME is no longer on deb.debian.org; switching to archive.debian.org"
+            echo "::warning::$CODENAME is past EOL; switching to archive.debian.org"
             for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
                 [[ -f "$f" ]] || continue
                 run_as_sudo sed -i \
