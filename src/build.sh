@@ -247,16 +247,21 @@ for KEY in $KEYS; do
     # từ chối InRelease ký trước binding mới:
     #   Signing key on C8BD5D6C... is not bound:
     #     No binding signature at time 2026-12-14T03:19:15Z
-    # Vì vậy ký lại tại CHÍNH binding timestamp hiện có của secret key
-    # (`--faked-system-time`), để export giữ nguyên binding (byte-identical).
-    binding_ts=$(gpg --with-colons --list-secret-keys "$KEY" 2>/dev/null |
-        awk -F: '/^uid/ && $6 ~ /^[0-9]+$/ { print $6; exit }')
+    # Vì vậy ký lại tại một mốc CỐ ĐỊNH để export giữ nguyên binding. Mốc phải
+    # >= uid binding hiện có (không backdate được) và > thời điểm tạo
+    # key/subkey (bằng đúng thời điểm tạo thì gpg báo `Time conflict`).
+    target_ts=$(gpg --with-colons --list-secret-keys "$KEY" 2>/dev/null |
+        awk -F: '
+          $1 == "sec" || $1 == "ssb" { if ($6 + 1 > t) t = $6 + 1 }
+          $1 == "uid" { if ($6 > t) t = $6 }
+          END { print t }
+        ')
 
-    if [ -n "$binding_ts" ]; then
-        echo "Ký lại expire tại binding hiện có: $binding_ts"
+    if [ -n "$target_ts" ]; then
+        echo "Ký lại expire tại mốc ổn định: $target_ts"
 
         # Cập nhật expiration date của subkey
-        gpg --batch --faked-system-time "${binding_ts}!" --command-fd 0 --edit-key "$KEY" <<EOF
+        gpg --batch --faked-system-time "${target_ts}!" --command-fd 0 --edit-key "$KEY" <<EOF || true
 key 1
 expire
 0
@@ -264,13 +269,13 @@ save
 EOF
 
         # Cập nhật expiration date của key chính
-        gpg --batch --faked-system-time "${binding_ts}!" --command-fd 0 --edit-key "$KEY" <<EOF
+        gpg --batch --faked-system-time "${target_ts}!" --command-fd 0 --edit-key "$KEY" <<EOF || true
 expire
 0
 save
 EOF
     else
-        echo "Không đọc được binding timestamp của $KEY — bỏ qua expire."
+        echo "Không đọc được mốc ký lại của $KEY — bỏ qua expire."
     fi
 
     # Đặt key thành Ultimate Trust
