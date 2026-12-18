@@ -109,12 +109,81 @@ DISTRIB=${DISTRIB:-$DISTRIB_ID}
 DISTRIB=${DISTRIB:-$ID}
 DISTRIB=$(echo "$DISTRIB" | tr '[:upper:]' '[:lower:]')
 
+# Runner ubuntu-latest hiện là 26.04 "resolute" nhưng PPA chỉ tới plucky.
+case "$CODENAME" in
+    buster|bullseye|bookworm|trixie|bionic|focal|jammy|noble|oracular|plucky) ;;
+    resolute)
+        echo "::warning::runner is $CODENAME (Ubuntu $RELEASE); PPA stops at plucky, publishing as plucky"
+        CODENAME=plucky
+        RELEASE=25.04
+        ;;
+    *)
+        echo "::error::Unsupported codename $CODENAME (DISTRIB=$DISTRIB RELEASE=$RELEASE)"
+        exit 1
+        ;;
+esac
+
 env CODENAME $CODENAME
 env RELEASE $RELEASE
 env DISTRIB $DISTRIB
 end_group
 
 cd $source_dir
+
+start_group "EOL archive fallback"
+# buster / bullseye / oracular đã EOL: deb.debian.org và archive.ubuntu.com
+# không còn Release nên apt update chết:
+#   E: The repository 'http://deb.debian.org/debian buster Release'
+#      does not have a Release file.
+#   Error: The repository 'http://archive.ubuntu.com/ubuntu oracular Release'
+#      does not have a Release file.
+#   E: Unable to locate package build-essential
+#
+# Quyết định bằng cách chạy `apt-get update` thật rồi đọc lỗi của nó (không
+# probe từng dists/Release - bullseye vẫn 200 dù .deb 404).
+switch_apt_to_archive() {
+    local out suite
+
+    case "$DISTRIB" in
+        debian)
+            suite="$(case "$CODENAME" in buster) echo "$CODENAME/updates" ;; *) echo "$CODENAME-security" ;; esac)"
+            out=$(run_as_sudo apt-get update 2>&1 || true)
+            grep -qiE 'does not have a Release file|Failed to fetch .*404|is not valid yet|no longer has a Release' <<<"$out" || return 0
+            echo "::warning::$CODENAME is no longer on deb.debian.org; switching to archive.debian.org"
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+                [[ -f "$f" ]] || continue
+                run_as_sudo sed -i \
+                    -e 's|https\?://deb\.debian\.org/debian|http://archive.debian.org/debian|g' \
+                    -e 's|https\?://security\.debian\.org/debian-security|http://archive.debian.org/debian-security|g' \
+                    -e "s|/dists/$CODENAME/updates|/dists/$suite|g" \
+                    -e "s|/dists/$CODENAME-security|/dists/$suite|g" \
+                    -e "s| $CODENAME/updates| $suite|g" \
+                    -e "s| $CODENAME-security| $suite|g" \
+                    "$f" || true
+            done
+            echo "Acquire::Check-Valid-Until \"0\";" | run_as_sudo tee -a /etc/apt/apt.conf.d/99archive >/dev/null
+            echo "Acquire::AllowInsecureRepositories \"true\";" | run_as_sudo tee -a /etc/apt/apt.conf.d/99archive >/dev/null
+            echo "APT::Get::AllowUnauthenticated \"true\";" | run_as_sudo tee -a /etc/apt/apt.conf.d/99archive >/dev/null
+            ;;
+        ubuntu)
+            out=$(run_as_sudo apt-get update 2>&1 || true)
+            grep -qiE 'does not have a Release file|no longer has a Release|is not valid yet' <<<"$out" || return 0
+            echo "::warning::$CODENAME is no longer on archive.ubuntu.com; switching to old-releases.ubuntu.com"
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+                [[ -f "$f" ]] || continue
+                run_as_sudo sed -i \
+                    -e 's|http://archive\.ubuntu\.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g' \
+                    -e 's|http://security\.ubuntu\.com/ubuntu|http://old-releases.ubuntu.com/ubuntu|g' \
+                    "$f" || true
+            done
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+}
+switch_apt_to_archive
+end_group
 
 start_group Install Build Source Dependencies
 APT_CONF_FILE=/etc/apt/apt.conf.d/50build-deb-action
@@ -306,8 +375,18 @@ done < <(ls $pwd_dir/ | grep -E $regex)
 ls -la $dists_dir
 end_group
 
-start_group Publish Package to Launchpad
-cat | tee ~/.dput.cf <<-EOF
+start_group "Publish Package to Launchpad (disabled)"
+# dput lên Launchpad đang TẮT - kênh publish là reprepro trong
+# diepxuan/.github. Đường cũ này vẫn chạy thật: log job debian~12 có
+#   Uploading to caothu91ppa (via ftp to ppa.launchpad.net):
+#     Uploading diepxuan-archive-keyring_1.0.3+debian~12.dsc: done.
+# nên tạo thêm một kênh publish song song ngoài ý muốn.
+# Bật lại bằng DPUT_ENABLED=true khi cần.
+DPUT_ENABLED=${DPUT_ENABLED:-false}
+if [[ "${DPUT_ENABLED}" != "true" ]]; then
+    echo "dput is disabled (DPUT_ENABLED=${DPUT_ENABLED}); skipping Launchpad upload."
+else
+    cat | tee ~/.dput.cf <<-EOF
 [caothu91ppa]
 fqdn = ppa.launchpad.net
 method = ftp
@@ -315,15 +394,8 @@ incoming = ~caothu91/ubuntu/ppa/
 login = anonymous
 allow_unsigned_uploads = 0
 EOF
-
-# package=$(ls -a $dists_dir | grep _source.changes | head -n 1)
-
-# [[ -n $package ]] &&
-#     package=$dists_dir/$package &&
-#     [[ -f $package ]] &&
-#     dput caothu91ppa $package || true
-
-while read -r package; do
-    dput caothu91ppa $dists_dir/$package || true
-done < <(ls $dists_dir | grep -E '.*(_source.changes)$')
+    while read -r package; do
+        dput caothu91ppa "$dists_dir/$package" || true
+    done < <(ls "$dists_dir" | grep -E '.*(_source.changes)$')
+fi
 end_group
