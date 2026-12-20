@@ -1,12 +1,18 @@
-#!/bin/bash
+#!/bin/sh
 set -e
 
 case "$1" in
-configure)
-    ;;
-
-abort-upgrade|abort-remove|abort-deconfigure)
-    ;;
+    configure)
+        # Keyring vừa được cài/refresh. Nếu install.sh đã cấu hình PPA thì
+        # index cũ có thể đang được xác minh bằng keyring trước — refresh để
+        # apt dùng key mới ngay. Không có sources list thì bỏ qua.
+        if [ -f /etc/apt/sources.list.d/diepxuan.list ]; then
+            apt-get update -qq || true
+        fi
+        ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
+        ;;
 esac
 
+#DEBHELPER#
 exit 0

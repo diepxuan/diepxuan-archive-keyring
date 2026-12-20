@@ -290,14 +290,28 @@ gpg --list-secret-keys --keyid-format=long
 if gpg --list-secret-keys --keyid-format=long | grep -q "sec"; then
     export DEB_SIGN_KEYID=$(gpg --list-keys --with-colons --fingerprint | awk -F: '/fpr:/ {print $10; exit}')
 fi
-mkdir -p "$source_dir/usr/share/keyrings"
-gpg --export "$DEB_SIGN_KEYID" > "$source_dir/usr/share/keyrings/diepxuan.gpg"
-gpg --list-secret-keys --keyid-format=long
-end_group
 
-start_group Update APT Source
-mkdir -p "$source_dir/etc/apt/sources.list.d"
-echo "deb [signed-by=/usr/share/keyrings/diepxuan.gpg] $REPO_URL $CODENAME main" | $SUDO tee $source_dir/etc/apt/sources.list.d/diepxuan.list
+# Keyring của package là FILE TĨNH trong repo nguồn (src/keyrings/diepxuan.gpg),
+# KHÔNG export từ secret key trong CI.
+#
+# Lý do: `expire 0 / save` trên secret key ký lại binding signature (uid 0x13
+# + subkey 0x18) theo thời gian chạy, nên keyring sinh từ secret mỗi lần build
+# một khác. APT Debian 13 dùng sqv (Sequoia) đòi binding phải có hiệu lực TẠI
+# thời điểm chữ ký InRelease, nên client giữ InRelease cũ sẽ chết với
+#   Signing key on C8BD5D6C... is not bound:
+#     No binding signature at time 2026-12-14T03:19:15Z
+# (đo 2026-12-18: binding churn 2025-03-31 -> 2026-12-17 -> 2026-12-18).
+# File tĩnh giữ binding 2025-03-31 nên verify được cả InRelease cũ lẫn mới và
+# giống nhau qua mọi lần build, mọi codename.
+KEYRING_SRC="$source_dir/keyrings/diepxuan.gpg"
+if [[ ! -f "$KEYRING_SRC" ]]; then
+    echo "::error::Thiếu keyring tĩnh $KEYRING_SRC"
+    exit 1
+fi
+mkdir -p "$source_dir/usr/share/keyrings"
+cp -f "$KEYRING_SRC" "$source_dir/usr/share/keyrings/diepxuan.gpg"
+gpg --show-keys --with-colons --fingerprint "$source_dir/usr/share/keyrings/diepxuan.gpg" \
+    | awk -F: '$1 == "fpr" { print "Keyring fingerprint: " $10; exit }'
 end_group
 
 start_group View Source Code
@@ -317,37 +331,36 @@ is_empty_or_whitespace() {
     return 1
 }
 
-# Check if triggered by GitHub release event
-if [[ -n "$GITHUB_EVENT_NAME" ]]; then
-    if [[ "$GITHUB_EVENT_NAME" == "release" ]] || [[ "$GITHUB_EVENT_NAME" == "push" ]] || [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-        # Try to get release info from GitHub API
-        REPO_OWNER=$(echo $repository | cut -d '/' -f1)
-        REPO_NAME=$(echo $repository | cut -d '/' -f2)
-        
-        # Get latest release or specific release
-        if [[ -n "$GITHUB_REF" && "$GITHUB_REF" == refs/tags/* ]]; then
-            TAG_NAME=${GITHUB_REF#refs/tags/}
-            RELEASE_INFO=$(curl -s "https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/tags/${TAG_NAME}")
-        else
-            RELEASE_INFO=$(curl -s "https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest")
+# Chỉ release/tag build được override version từ GitHub release metadata.
+# Push và pull_request phải dùng đúng version trong debian/changelog: trước đây
+# cả push cũng lấy `releases/latest`, nên sau khi phát hành 1.0.3 mọi lần
+# rebuild đều quay về 1.0.3 (publish skip vì version đã có) — version trong
+# changelog không bao giờ lên được.
+if [[ "$GITHUB_EVENT_NAME" == "release" ]] || [[ -n "$GITHUB_REF" && "$GITHUB_REF" == refs/tags/* ]]; then
+    REPO_OWNER=$(echo $repository | cut -d '/' -f1)
+    REPO_NAME=$(echo $repository | cut -d '/' -f2)
+
+    # Get latest release or specific release
+    if [[ -n "$GITHUB_REF" && "$GITHUB_REF" == refs/tags/* ]]; then
+        TAG_NAME=${GITHUB_REF#refs/tags/}
+        RELEASE_INFO=$(curl -s "https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/tags/${TAG_NAME}")
+    else
+        RELEASE_INFO=$(curl -s "https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest")
+    fi
+
+    # Extract release_tag (version) from release
+    if [[ -n "$RELEASE_INFO" ]]; then
+        RELEASE_TAG=$(echo "$RELEASE_INFO" | jq -r '.tag_name // empty' 2>/dev/null | sed 's/^v//')
+        RELEASE_BODY=$(echo "$RELEASE_INFO" | jq -r '.body // empty' 2>/dev/null || echo "")
+
+        if ! is_empty_or_whitespace "$RELEASE_TAG"; then
+            release_tag="$RELEASE_TAG"
+            echo "release_tag from GitHub: $release_tag"
         fi
-        
-        # Extract release_tag (version) from release
-        if [[ -n "$RELEASE_INFO" ]]; then
-            RELEASE_TAG=$(echo "$RELEASE_INFO" | jq -r '.tag_name // empty' 2>/dev/null | sed 's/^v//')
-            # RELEASE_TAG=$(echo "$RELEASE_INFO" | grep -o '"tag_name": "[^"]*"' | cut -d'"' -f4 | sed 's/^v//')
-            RELEASE_BODY=$(echo "$RELEASE_INFO" | jq -r '.body // empty' 2>/dev/null || echo "")
-            # RELEASE_BODY=${RELEASE_BODY:-$(echo "$RELEASE_INFO" | grep -o '"body": "[^"]*"' | cut -d'"' -f4 | sed 's/\\n/\n/g; s/\\r//g')}
-            
-            if ! is_empty_or_whitespace "$RELEASE_TAG"; then
-                release_tag="$RELEASE_TAG"
-                echo "release_tag from GitHub: $release_tag"
-            fi
-            
-            if ! is_empty_or_whitespace "$RELEASE_BODY"; then
-                package_clog="$RELEASE_BODY"
-                echo "package_clog from GitHub release: $package_clog"
-            fi
+
+        if ! is_empty_or_whitespace "$RELEASE_BODY"; then
+            package_clog="$RELEASE_BODY"
+            echo "package_clog from GitHub release: $package_clog"
         fi
     fi
 fi
