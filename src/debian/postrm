@@ -2,11 +2,19 @@
 set -e
 
 case "$1" in
+    remove|purge)
+        dpkg-maintscript-helper rm_conffile \
+            /etc/apt/sources.list.d/diepxuan.list 1.0.4~ diepxuan-archive-keyring -- "$@"
+        ;;
+esac
+
+case "$1" in
 purge)
-    # Keyring + doc là file thường, dpkg đã xoá khi remove. Chỉ dọn index
-    # cache của PPA. KHÔNG xoá /etc/apt/sources.list.d/diepxuan.list:
-    # file đó thuộc install.sh, không thuộc package này.
+    # Keyring + doc là file thường, dpkg đã xoá khi remove. Chỉ dọn cache apt
+    # của PPA. KHÔNG xoá /etc/apt/sources.list.d/diepxuan.list: file đó thuộc
+    # install.sh, không thuộc package này.
     rm -rf /var/lib/apt/lists/*diepxuan* 2>/dev/null || true
+    rm -rf /var/lib/diepxuan-archive-keyring 2>/dev/null || true
     ;;
 esac
 
