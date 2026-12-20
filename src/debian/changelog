@@ -1,3 +1,26 @@
+diepxuan-archive-keyring (1.0.4) unstable; urgency=medium
+
+  * Package now ships ONLY the keyring (/usr/share/keyrings/diepxuan.gpg).
+  * Keyring is a static file in the source repo; it is no longer exported
+    from the CI secret key on every build, so the binding signature no longer
+    changes between builds (sqv on Debian 13 rejected InRelease signed before
+    the new binding).
+  * Drop /etc/apt/sources.list.d/diepxuan.list from the package: that file is
+    owned by install.sh. On upgrade from 1.0.3 the file is preserved: preinst
+    backs it up and postinst restores it after dpkg-maintscript-helper removes
+    the obsolete conffile, so APT keeps the PPA source.
+  * postinst: refresh apt lists when install.sh has configured the PPA.
+  * postrm: only clean PPA apt cache on purge; never remove sources.list.
+  * preinst: back up sources.list and run dpkg-maintscript-helper rm_conffile
+    (the old preinst used to delete the file outright).
+  * Version is taken from debian/changelog on push/PR; only release/tag builds
+    may override it from GitHub release metadata. Previously every rebuild
+    reused release 1.0.3 and publish skipped it as already present.
+  * Fix description/README: this package is the DiepXuan PPA keyring, not the
+    Microsoft repository.
+
+ -- Tran Ngoc Duc <ductn@diepxuan.com>  Sun, 20 Dec 2026 12:00:00 +0700
+
 diepxuan-archive-keyring (1.0.3) unstable; urgency=medium
 
   * Use quiet mode (-qq) for apt-get update in postinst

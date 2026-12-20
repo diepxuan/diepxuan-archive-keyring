@@ -1,12 +1,37 @@
-#!/bin/bash
+#!/bin/sh
 set -e
 
 case "$1" in
-configure)
-    ;;
+    configure)
+        if [ -n "$2" ]; then
+            dpkg-maintscript-helper rm_conffile \
+                /etc/apt/sources.list.d/diepxuan.list 1.0.4~ diepxuan-archive-keyring -- "$@"
+        fi
 
-abort-upgrade|abort-remove|abort-deconfigure)
-    ;;
+        # Khôi phục sources.list mà install.sh sở hữu: helper ở trên đã đổi tên
+        # conffile cũ thành .dpkg-bak (nếu người dùng/install.sh sửa) hoặc xoá
+        # nó (nếu trùng bản package). Phải để file lại cho APT.
+        if [ -f /etc/apt/sources.list.d/diepxuan.list.dpkg-bak ]; then
+            mv -f /etc/apt/sources.list.d/diepxuan.list.dpkg-bak \
+                /etc/apt/sources.list.d/diepxuan.list
+        elif [ ! -f /etc/apt/sources.list.d/diepxuan.list ] \
+            && [ -f /var/lib/diepxuan-archive-keyring/diepxuan.list.saved ]; then
+            install -m 0644 /var/lib/diepxuan-archive-keyring/diepxuan.list.saved \
+                /etc/apt/sources.list.d/diepxuan.list
+        fi
+        rm -f /var/lib/diepxuan-archive-keyring/diepxuan.list.saved
+        rmdir /var/lib/diepxuan-archive-keyring 2>/dev/null || true
+
+        # Keyring vừa được cài/refresh. Nếu install.sh đã cấu hình PPA thì
+        # index cũ có thể đang được xác minh bằng keyring trước — refresh để
+        # apt dùng key mới ngay. Không có sources list thì bỏ qua.
+        if [ -f /etc/apt/sources.list.d/diepxuan.list ]; then
+            apt-get update -qq || true
+        fi
+        ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
+        ;;
 esac
 
+#DEBHELPER#
 exit 0
